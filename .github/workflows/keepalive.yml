@@ -1,0 +1,28 @@
+# GitHub turns off a public repository's scheduled workflows after 60 days
+# without a commit. This re-enables every workflow that is on, or that GitHub
+# turned off for inactivity, which restarts that clock without a commit. A
+# workflow turned off by hand stays off.
+name: keepalive
+
+on:
+  schedule:
+    - cron: "0 6 1,15 * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows" --paginate \
+            --jq '.workflows[] | select(.path | startswith(".github/workflows/")) | select(.state == "active" or .state == "disabled_inactivity") | "\(.id) \(.path)"' |
+            while read -r id path; do
+              gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$id/enable"
+              echo "kept $path"
+            done
