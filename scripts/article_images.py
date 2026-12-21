@@ -48,8 +48,6 @@ USER_AGENT = "wiki-geoparquet/1.0 (github.com/Shane98c/wiki-geoparquet)"
 
 MAX_PER_PAGE = 40
 MAX_CAPTION = 400
-# How many the published dataset carries for one article.
-PUBLISHED_PER_PAGE = 12
 MAX_AGE_MONTHS = 6
 # An extract from a full read holds well over a million rows; fewer means the
 # dump's layout changed under the parser.
@@ -479,9 +477,7 @@ def images_by_page(db, extract_file):
     """(page_id, [{file, caption}, ...]) for every page, in article order."""
     cursor = db.execute(f"""
         SELECT page_id, list({{'file': file, 'caption': caption}} ORDER BY position)
-        FROM (SELECT *, row_number() OVER (PARTITION BY page_id ORDER BY position) AS n
-              FROM read_parquet('{extract_file}'))
-        WHERE n <= {PUBLISHED_PER_PAGE}
+        FROM read_parquet('{extract_file}')
         GROUP BY page_id""")
     while batch := cursor.fetchmany(20_000):
         yield from batch

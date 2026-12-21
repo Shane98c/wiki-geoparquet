@@ -50,7 +50,7 @@ Pinned versions are also available on
 | `image_url`      | string         | Wikimedia Commons image URL                              |
 | `related_images` | list\<string\> | Additional Wikidata images (P6802)                       |
 | `aerial_image`   | string         | Commons URL of the item's aerial view (P8592)            |
-| `article_images` | list\<struct\<file, caption\>\> | Photographs the article shows, in article order, as Commons file names with the article's own captions (at most 12; see [Article images](#article-images)) |
+| `article_images` | list\<struct\<file, caption\>\> | Photographs the article shows, in article order, as Commons file names with the article's own captions (at most 40; see [Article images](#article-images)) |
 | `pageviews_month`| int32          | Median monthly human pageviews over the joined months (nullable; see [Pageviews](#pageviews)) |
 | `extent_km`      | float32        | Longer side of the feature's OSM bbox in km (nullable; see [Feature size from OSM](#feature-size-from-osm)) |
 | `area_km2`       | float32        | Polygon area from OSM for closed ways and multipolygon relations (nullable) |
