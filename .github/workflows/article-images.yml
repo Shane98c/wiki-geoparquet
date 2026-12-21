@@ -1,0 +1,78 @@
+# The photographs each English Wikipedia article shows → one Parquet on R2.
+#
+# Kept apart from the monthly build because it reads the whole article dump
+# (~27 GB) and a build job is capped at six hours. The build joins the newest
+# extract it finds at article_images/en/YYYY-MM.parquet.
+#
+# Required repository secrets: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
+name: Article images
+
+on:
+  schedule:
+    - cron: "37 4 6 * *" # 6th of each month: the article dump lands around the 3rd, the build runs on the 9th
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Read the dump again even when this month is already on R2
+        required: false
+        type: boolean
+        default: false
+
+env:
+  R2_BUCKET: wiki-geoparquet
+  R2_PUBLIC: https://pub-016504dd3a4d419a9c17a8939840935e.r2.dev
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Skip when the month is already on R2
+        id: state
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          month="$(date -u +%Y-%m)"
+          echo "month=$month" >> "$GITHUB_OUTPUT"
+          if [ "$FORCE" != "true" ] && curl -sfI "$R2_PUBLIC/article_images/en/$month.parquet" >/dev/null; then
+            echo "article_images/en/$month.parquet is already on R2"
+            echo "needs_run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "needs_run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install uv
+        if: steps.state.outputs.needs_run == 'true'
+        uses: astral-sh/setup-uv@v10.3.3
+
+      - name: Set up Python
+        if: steps.state.outputs.needs_run == 'true'
+        run: uv python install 3.11
+
+      - name: Install dependencies
+        if: steps.state.outputs.needs_run == 'true'
+        run: uv sync --frozen
+
+      - name: Test the parser
+        if: steps.state.outputs.needs_run == 'true'
+        run: uv run python -m unittest discover -s tests
+
+      - name: Read the dump
+        if: steps.state.outputs.needs_run == 'true'
+        env:
+          MONTH: ${{ steps.state.outputs.month }}
+        run: uv run python scripts/article_images.py --extract --month "$MONTH"
+
+      - name: Publish to R2
+        if: steps.state.outputs.needs_run == 'true'
+        env:
+          MONTH: ${{ steps.state.outputs.month }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          npm install -g wrangler
+          wrangler r2 object put "$R2_BUCKET/article_images/en/$MONTH.parquet" \
+            --file "data/article_images/en/$MONTH.parquet" \
+            --content-type application/vnd.apache.parquet --remote

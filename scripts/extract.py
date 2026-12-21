@@ -9,6 +9,7 @@ Coordinates and enrichment come from the Wikidata truthy N-Triples dump (~70GB):
   - P1566: GeoNames ID
   - P18:   image (fallback for page_image_free)
   - P6802: related images
+  - P8592: aerial view
   - P402:  OpenStreetMap relation ID (a join key for the OSM extent extract)
 
 Article metadata comes from Wikipedia SQL dumps (~12GB):
@@ -18,9 +19,10 @@ Article metadata comes from Wikipedia SQL dumps (~12GB):
   - linktarget: link target ID mappings
   - pagelinks:  inbound link counts
 
-Two caches other workflows fill are joined, never queried here:
+Three caches other workflows fill are joined, never queried here:
   - pageviews:  median monthly views per page (scripts/pageviews.py)
   - osm extent: feature size from OpenStreetMap (scripts/osm_extent.py)
+  - article images: the photographs each article shows (scripts/article_images.py)
 
 Outputs a Hilbert-sorted GeoParquet 1.1 file with bbox covering metadata.
 Use --test to validate with a small subset first.
@@ -39,6 +41,7 @@ import urllib.request
 sys.stdout.reconfigure(line_buffering=True)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import article_images
 import osm_extent
 import pageviews
 
@@ -69,7 +72,7 @@ DUMP_FILES = {
 }
 
 # Properties to extract from the Wikidata truthy N-Triples dump
-WIKIDATA_PROPERTIES = ["P625", "P31", "P17", "P1082", "P1566", "P18", "P6802", "P402"]
+WIKIDATA_PROPERTIES = ["P625", "P31", "P17", "P1082", "P1566", "P18", "P6802", "P8592", "P402"]
 
 # Regex to parse NT triples: <entity/QID> <prop/direct/PID> object .
 _NT_RE = re.compile(
@@ -249,7 +252,7 @@ def _parse_nt_value(raw_bytes, prop):
         m = re.search(r'"(\d+)"', raw)
         return int(m.group(1)) if m else None
 
-    if prop in ("P18", "P6802"):
+    if prop in ("P18", "P6802", "P8592"):
         m = re.search(r'<(http[^>]+)>', raw)
         if not m:
             return None
@@ -347,6 +350,8 @@ def step1_wikidata(test_mode):
             buffer["p18_image"] = value
         elif prop == "P6802":
             buffer.setdefault("related_images", []).append(value)
+        elif prop == "P8592" and "aerial_image" not in buffer:
+            buffer["aerial_image"] = value
 
         if total % 500_000 == 0:
             print(f"  ...{total:,} triples, {len(wikidata):,} items with P625")
@@ -577,6 +582,7 @@ def step2_page_props(wikidata, test_mode):
             "osm_relation": wd.get("osm_relation"),
             "image_url": image_url,
             "related_images": wd.get("related_images", []),
+            "aerial_image": wd.get("aerial_image", ""),
             "description": page_descs.get(page_id, ""),
         }
 
@@ -988,6 +994,26 @@ def step8_osm_extent(geo_pages, cache_dir, url_base):
     return os.path.basename(extract_file)
 
 
+def step9_article_images(geo_pages, cache_dir, url_base):
+    """The photographs each article shows, in article order with its captions."""
+    print(f"\n→ Step 9: article images...")
+    start = time.time()
+    extract_file = article_images.ensure_extract(cache_dir, url_base)
+    if not extract_file:
+        print("  WARNING: no article image extract available; article_images will be empty")
+        return ""
+    db = _duckdb()
+    pages = 0
+    for page_id, images in article_images.images_by_page(db, extract_file):
+        if page_id in geo_pages:
+            geo_pages[page_id]["article_images"] = images
+            pages += 1
+    db.close()
+    print(f"  {pages:,} pages show photographs in {os.path.basename(extract_file)} "
+          f"({(time.time() - start) / 60:.1f}m)")
+    return os.path.basename(extract_file)
+
+
 def _write_kv_metadata(path, metadata):
     """Add key-value metadata to a finished parquet, row groups as they are."""
     import pyarrow.parquet as pq
@@ -1024,6 +1050,7 @@ def _save_wikidata_cache(wikidata, path):
         "p18_image": pa.array([wikidata[q].get("p18_image", "") for q in qids], type=pa.string()),
         "related_images": pa.array([wikidata[q].get("related_images", []) for q in qids],
                                    type=pa.list_(pa.string())),
+        "aerial_image": pa.array([wikidata[q].get("aerial_image", "") for q in qids], type=pa.string()),
     })
     pq.write_table(table, path, compression="zstd")
     del table
@@ -1040,11 +1067,13 @@ def _load_wikidata_cache(path):
     # since caching happens before label resolution — fall back to that.
     has_qid_col = "instance_of_qid" in table.column_names
     has_osm_col = "osm_relation" in table.column_names
+    text_cols = [c for c in ("instance_of", "country", "geonames_id", "p18_image", "aerial_image")
+                 if c in table.column_names]
     wikidata = {}
     for i in range(len(table)):
         qid = table["qid"][i].as_py()
         entry = {"lat": table["lat"][i].as_py(), "lon": table["lon"][i].as_py()}
-        for col in ("instance_of", "country", "geonames_id", "p18_image"):
+        for col in text_cols:
             v = table[col][i].as_py()
             if v:
                 entry[col] = v
@@ -1090,6 +1119,11 @@ def main():
     parser.add_argument("--osm-dir", default=osm_extent.CACHE_DIR,
                         help=f"OSM extent extracts (default: {osm_extent.CACHE_DIR}; '' to skip)")
     parser.add_argument("--osm-url", default=osm_extent.CACHE_URL_BASE,
+                        help="where a missing extract is fetched from ('' for none)")
+    parser.add_argument("--article-images-dir", default=article_images.CACHE_DIR,
+                        help=f"article image extracts (default: {article_images.CACHE_DIR}; "
+                             "'' to skip)")
+    parser.add_argument("--article-images-url", default=article_images.CACHE_URL_BASE,
                         help="where a missing extract is fetched from ('' for none)")
     args = parser.parse_args()
 
@@ -1144,6 +1178,10 @@ def main():
     osm_extract = ""
     if args.osm_dir:
         osm_extract = step8_osm_extent(geo_pages, args.osm_dir, args.osm_url)
+    images_extract = ""
+    if args.article_images_dir:
+        images_extract = step9_article_images(
+            geo_pages, args.article_images_dir, args.article_images_url)
 
     # ── Assemble rows ───────────────────────────────────────
     print(f"\n→ Assembling output...")
@@ -1171,6 +1209,8 @@ def main():
             "wikipedia_url": "https://en.wikipedia.org/wiki/" + title,
             "image_url": info.get("image_url", ""),
             "related_images": info.get("related_images", []),
+            "aerial_image": info.get("aerial_image", ""),
+            "article_images": info.get("article_images", []),
             "pageviews_month": info.get("pageviews_month"),
             "extent_km": info.get("extent_km"),
             "area_km2": info.get("area_km2"),
@@ -1244,6 +1284,10 @@ def main():
         "image_url": pa.array([r["image_url"] for r in rows], type=pa.string()),
         "related_images": pa.array([r["related_images"] for r in rows],
                                    type=pa.list_(pa.string())),
+        "aerial_image": pa.array([r["aerial_image"] for r in rows], type=pa.string()),
+        "article_images": pa.array([r["article_images"] for r in rows],
+                                   type=pa.list_(pa.struct([
+                                       ("file", pa.string()), ("caption", pa.string())]))),
         "pageviews_month": pa.array([r["pageviews_month"] for r in rows], type=pa.int32()),
         "extent_km": pa.array([r["extent_km"] for r in rows], type=pa.float32()),
         "area_km2": pa.array([r["area_km2"] for r in rows], type=pa.float32()),
@@ -1260,7 +1304,7 @@ def main():
                 page_id, qid, label, description, instance_of, instance_of_qid,
                 country, population, geonames_id, elevation, gt_type,
                 page_len, inlink_count, wikipedia_url, image_url,
-                related_images, pageviews_month, extent_km, area_km2, osm_source
+                related_images, aerial_image, article_images, pageviews_month, extent_km, area_km2, osm_source
             FROM raw
         ) TO '{OUTPUT_FILE}'
         WITH (FORMAT PARQUET, COMPRESSION ZSTD)
@@ -1281,6 +1325,7 @@ def main():
         "pageviews_months": ",".join(pageview_months),
         "pageviews_months_wanted": str(args.pageviews_months),
         "osm_extent_extract": osm_extract,
+        "article_images_extract": images_extract,
     })
 
     file_size_mb = os.path.getsize(OUTPUT_FILE) / (1024 * 1024)

@@ -1,0 +1,87 @@
+import bz2
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
+
+import article_images as ai
+
+
+class Captions(unittest.TestCase):
+    def test_markup_becomes_plain_text(self):
+        self.assertEqual(
+            ai.plain_caption("The ''[[Sprague River|river]]'' in {{convert|10|km}} view<ref>x</ref>"),
+            "The river in 10 km view")
+
+    def test_unreadable_template_drops_the_caption(self):
+        self.assertIsNone(ai.plain_caption("Built in {{some odd template|a|b}}"))
+
+    def test_no_words_is_no_caption(self):
+        self.assertIsNone(ai.plain_caption("2004"))
+
+
+class Images(unittest.TestCase):
+    def test_link_caption_is_the_last_word_argument(self):
+        self.assertEqual(
+            ai.article_images("[[File:a_b.jpg|thumb|250px|alt=An alt|The [[Lake|lake]] at dusk]]"),
+            [("A_b.jpg", "The lake at dusk")])
+
+    def test_link_without_words_has_no_caption(self):
+        self.assertEqual(ai.article_images("[[Image:A.JPG|thumb|right]] next"), [("A.JPG", None)])
+
+    def test_gallery_lines(self):
+        self.assertEqual(
+            ai.article_images("<gallery mode=packed>\nFile:One.jpg|First [[a|b]]\nTwo.jpg\n</gallery>"),
+            [("One.jpg", "First b"), ("Two.jpg", None)])
+
+    def test_infobox_images_take_their_own_captions(self):
+        text = ("{{Infobox river\n| image = Up.jpg\n| image_caption = Upstream\n"
+                "| map = Basin.jpg\n| map_caption = The basin\n}}")
+        self.assertEqual(ai.article_images(text), [("Up.jpg", "Upstream"), ("Basin.jpg", "The basin")])
+
+    def test_numbered_parameters(self):
+        text = "{{multiple image\n| image1 = A.jpg\n| caption1 = One\n| image2 = B.jpg\n| caption2 = Two\n}}"
+        self.assertEqual(ai.article_images(text), [("A.jpg", "One"), ("B.jpg", "Two")])
+
+    def test_map_without_caption_does_not_borrow_the_photos(self):
+        text = "{{Infobox\n| map = M.jpg\n| image = P.jpg\n| caption = A photo\n}}"
+        self.assertEqual(ai.article_images(text), [("M.jpg", None), ("P.jpg", "A photo")])
+
+    def test_order_and_repeats(self):
+        text = "[[File:A.jpg]] [[File:B.jpg|thumb|Bee]] [[File:A.jpg|thumb|Ay]]"
+        self.assertEqual(ai.article_images(text), [("A.jpg", "Ay"), ("B.jpg", "Bee")])
+
+    def test_comments_and_web_addresses_are_not_images(self):
+        text = "<!-- [[File:Old.jpg]] --> [https://example.org/pic/photo.jpg a page]"
+        self.assertEqual(ai.article_images(text), [])
+
+    def test_icons_and_emblems_are_passed_over(self):
+        text = "[[File:Arms.jpg|16px]] {{Infobox\n| image_seal = Seal.jpg\n| image = P.jpg\n| caption =\n}}"
+        self.assertEqual(ai.article_images(text), [("P.jpg", None)])
+
+    def test_loosely_spaced_markup(self):
+        self.assertEqual(
+            ai.article_images("<gallery>\nImage:A_b.jpg | Amphitheatre\n</gallery>"),
+            [("A_b.jpg", "Amphitheatre")])
+        text = ("{{Infobox noble\n|name=W\n|image =W Charter.JPG\n"
+                "|caption=W gives his charter to [[Tewkesbury Abbey]]. ''Book'', [[Bodleian Library]]\n}}")
+        self.assertEqual(
+            ai.article_images(text),
+            [("W_Charter.JPG", "W gives his charter to Tewkesbury Abbey. Book, Bodleian Library")])
+
+    def test_small_text_templates(self):
+        self.assertEqual(ai.plain_caption("Perry {{circa}} 1954, [[X]]{{'s}} view"), "Perry c. 1954, X's view")
+
+
+class Streams(unittest.TestCase):
+    def test_streams_split_across_chunk_edges(self):
+        parts = [bz2.compress(bytes([65 + i]) * 5000) for i in range(4)]
+        blob = b"".join(parts)
+        for size in (1, 7, 64, len(blob)):
+            chunks = [blob[i:i + size] for i in range(0, len(blob), size)]
+            self.assertEqual(list(ai.split_streams(chunks)), parts)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -277,6 +277,14 @@ def main():
     print(f"    With image:         {with_image:>8,} ({100 * with_image / n:.0f}%)")
     print(f"    With related_images:{with_related:>8,} ({100 * with_related / n:.0f}%)")
     print(f"    With inlinks:       {with_inlinks:>8,} ({100 * with_inlinks / n:.0f}%)")
+    if "article_images" in schema_cols:
+        with_photos, photos, captioned = db.execute(f"""
+            SELECT count(*) FILTER (WHERE len(article_images) > 0), sum(len(article_images)),
+                   sum(len(list_filter(article_images, i -> i.caption IS NOT NULL)))
+            FROM '{PARQUET_FILE}'
+        """).fetchone()
+        print(f"    With article_images:{with_photos:>8,} ({100 * with_photos / n:.0f}%), "
+              f"{photos or 0:,} images, {captioned or 0:,} captioned")
 
     # Pageviews
     print(f"\n→ Pageviews:")
