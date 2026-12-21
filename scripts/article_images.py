@@ -473,14 +473,12 @@ def ensure_extract(cache_dir=CACHE_DIR, url_base=CACHE_URL_BASE):
     return None
 
 
-def images_by_page(db, extract_file):
-    """(page_id, [{file, caption}, ...]) for every page, in article order."""
-    cursor = db.execute(f"""
-        SELECT page_id, list({{'file': file, 'caption': caption}} ORDER BY position)
+def images_by_page_sql(extract_file):
+    """(page_id, article_images) for every page, in article order."""
+    return f"""
+        SELECT page_id, list({{'file': file, 'caption': caption}} ORDER BY position) AS article_images
         FROM read_parquet('{extract_file}')
-        GROUP BY page_id""")
-    while batch := cursor.fetchmany(20_000):
-        yield from batch
+        GROUP BY page_id"""
 
 
 def report(path):

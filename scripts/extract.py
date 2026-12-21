@@ -994,24 +994,16 @@ def step8_osm_extent(geo_pages, cache_dir, url_base):
     return os.path.basename(extract_file)
 
 
-def step9_article_images(geo_pages, cache_dir, url_base):
-    """The photographs each article shows, in article order with its captions."""
+def step9_article_images(cache_dir, url_base):
+    """The extract of the photographs each article shows, joined as the file is
+    written so its two million captions are never held in memory."""
     print(f"\n→ Step 9: article images...")
-    start = time.time()
     extract_file = article_images.ensure_extract(cache_dir, url_base)
-    if not extract_file:
+    if extract_file:
+        print(f"  using {os.path.basename(extract_file)}")
+    else:
         print("  WARNING: no article image extract available; article_images will be empty")
-        return ""
-    db = _duckdb()
-    pages = 0
-    for page_id, images in article_images.images_by_page(db, extract_file):
-        if page_id in geo_pages:
-            geo_pages[page_id]["article_images"] = images
-            pages += 1
-    db.close()
-    print(f"  {pages:,} pages show photographs in {os.path.basename(extract_file)} "
-          f"({(time.time() - start) / 60:.1f}m)")
-    return os.path.basename(extract_file)
+    return extract_file
 
 
 def _write_kv_metadata(path, metadata):
@@ -1178,10 +1170,9 @@ def main():
     osm_extract = ""
     if args.osm_dir:
         osm_extract = step8_osm_extent(geo_pages, args.osm_dir, args.osm_url)
-    images_extract = ""
+    images_extract = None
     if args.article_images_dir:
-        images_extract = step9_article_images(
-            geo_pages, args.article_images_dir, args.article_images_url)
+        images_extract = step9_article_images(args.article_images_dir, args.article_images_url)
 
     # ── Assemble rows ───────────────────────────────────────
     print(f"\n→ Assembling output...")
@@ -1210,7 +1201,6 @@ def main():
             "image_url": info.get("image_url", ""),
             "related_images": info.get("related_images", []),
             "aerial_image": info.get("aerial_image", ""),
-            "article_images": info.get("article_images", []),
             "pageviews_month": info.get("pageviews_month"),
             "extent_km": info.get("extent_km"),
             "area_km2": info.get("area_km2"),
@@ -1285,9 +1275,6 @@ def main():
         "related_images": pa.array([r["related_images"] for r in rows],
                                    type=pa.list_(pa.string())),
         "aerial_image": pa.array([r["aerial_image"] for r in rows], type=pa.string()),
-        "article_images": pa.array([r["article_images"] for r in rows],
-                                   type=pa.list_(pa.struct([
-                                       ("file", pa.string()), ("caption", pa.string())]))),
         "pageviews_month": pa.array([r["pageviews_month"] for r in rows], type=pa.int32()),
         "extent_km": pa.array([r["extent_km"] for r in rows], type=pa.float32()),
         "area_km2": pa.array([r["area_km2"] for r in rows], type=pa.float32()),
@@ -1296,6 +1283,11 @@ def main():
     del rows  # free memory
 
     db.register("raw", table)
+    images = (
+        article_images.images_by_page_sql(images_extract)
+        if images_extract
+        else "SELECT NULL::INTEGER AS page_id, NULL::STRUCT(file VARCHAR, caption VARCHAR)[] AS article_images WHERE false"
+    )
 
     db.execute(f"""
         COPY (
@@ -1304,8 +1296,8 @@ def main():
                 page_id, qid, label, description, instance_of, instance_of_qid,
                 country, population, geonames_id, elevation, gt_type,
                 page_len, inlink_count, wikipedia_url, image_url,
-                related_images, aerial_image, article_images, pageviews_month, extent_km, area_km2, osm_source
-            FROM raw
+                related_images, aerial_image, coalesce(article_images, []) AS article_images, pageviews_month, extent_km, area_km2, osm_source
+            FROM raw LEFT JOIN ({images}) USING (page_id)
         ) TO '{OUTPUT_FILE}'
         WITH (FORMAT PARQUET, COMPRESSION ZSTD)
     """)
@@ -1325,7 +1317,7 @@ def main():
         "pageviews_months": ",".join(pageview_months),
         "pageviews_months_wanted": str(args.pageviews_months),
         "osm_extent_extract": osm_extract,
-        "article_images_extract": images_extract,
+        "article_images_extract": os.path.basename(images_extract or ""),
     })
 
     file_size_mb = os.path.getsize(OUTPUT_FILE) / (1024 * 1024)
