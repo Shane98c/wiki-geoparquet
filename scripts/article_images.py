@@ -95,6 +95,10 @@ _REF_RE = re.compile(r"<ref[^>/]*/>|<ref[^>]*>.*?</ref>", re.S | re.I)
 _TAG_RE = re.compile(r"<[^>]*>")
 _INNER_TEMPLATE_RE = re.compile(r"\{\{([^{}]*)\}\}")
 _WIKILINK_RE = re.compile(r"\[\[(?:[^\[\]|]*\|)?([^\[\]|]*)\]\]")
+_INLINE_FILE_RE = re.compile(r"\[\[\s*(?:File|Image)\s*:[^\[\]]*\]\]", re.I)
+_SIZE_RE = re.compile(r"\b(?:\d+(?:x\d+)?px)+\b")
+_FILE_NAME_CAPTION_RE = re.compile(r".+\.(?:jpe?g|png|svg|gif|tiff?|webp)", re.I)
+_SETTING_RE = re.compile(r"[a-z_]+\s*=")
 _EXTLINK_RE = re.compile(r"\[(?:https?:)?//[^\s\]]+\s*([^\]]*)\]")
 # Templates whose text is their first or last argument.
 _TEXT_TEMPLATES = {
@@ -144,12 +148,15 @@ def plain_caption(markup):
         text = replaced
     text = _TAG_RE.sub("", text)
     for _ in range(3):
-        text = _WIKILINK_RE.sub(r"\1", text)
-    text = _EXTLINK_RE.sub(r"\1", text)
+        text = _WIKILINK_RE.sub(r"\1", _INLINE_FILE_RE.sub("", text))
+    text = _SIZE_RE.sub("", _EXTLINK_RE.sub(r"\1", text))
     text = html.unescape(re.sub(r"'{2,}", "", text)).replace("\xa0", " ")
     text = re.sub(r"\s+", " ", text)
-    text = re.sub(r"\s+([,.;:)])", r"\1", text).replace("()", "").strip(" |,;")
+    text = re.sub(r"\s+([,.;:)])", r"\1", text).replace("()", "")
+    text = re.sub(r"\s+", " ", re.sub(r",(?:\s*,)+", ",", text)).strip(" |,;")
     if "\x00" in text or re.search(r"\{\{|\}\}|\[\[|\]\]", text):
+        return None
+    if _FILE_NAME_CAPTION_RE.fullmatch(text) or _SETTING_RE.match(text):
         return None
     if not re.search(r"[^\W\d_]{2}", text) or len(text) > MAX_CAPTION:
         return None

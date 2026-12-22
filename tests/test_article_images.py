@@ -21,6 +21,23 @@ class Captions(unittest.TestCase):
     def test_unreadable_template_drops_the_caption(self):
         self.assertIsNone(ai.plain_caption("Built in {{some odd template|a|b}}"))
 
+    def test_pictures_inside_a_caption_leave_no_size_behind(self):
+        self.assertEqual(
+            ai.plain_caption("Peter Pellegrini, [[File:Flag of Slovakia.svg|20x20px]] President since 2024"),
+            "Peter Pellegrini, President since 2024")
+        self.assertEqual(ai.plain_caption("Line 7 platform 300px Line 8 platform"), "Line 7 platform Line 8 platform")
+        self.assertEqual(ai.plain_caption("Logo with Klingon /r/ character (19x19px) at upper right"),
+                         "Logo with Klingon /r/ character at upper right")
+
+    def test_file_names_and_settings_are_not_captions(self):
+        self.assertIsNone(ai.plain_caption("El Coto (Somiedo, Asturias).jpg"))
+        self.assertIsNone(ai.plain_caption("image_alt=An aerial view of a castle"))
+        self.assertIsNone(ai.plain_caption("name=Pine Creek Park Bridge"))
+
+    def test_doubled_commas_close_up(self):
+        self.assertEqual(ai.plain_caption("Ashbury water reservoir,, in October 2008"),
+                         "Ashbury water reservoir, in October 2008")
+
     def test_no_words_is_no_caption(self):
         self.assertIsNone(ai.plain_caption("2004"))
 
