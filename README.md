@@ -49,6 +49,8 @@ Pinned versions are also available on
 | `wikipedia_url`  | string         | Full article URL                                         |
 | `image_url`      | string         | Wikimedia Commons image URL                              |
 | `related_images` | list\<string\> | Additional Wikidata images (P6802)                       |
+| `aerial_image`   | string         | Commons URL of the item's aerial view (P8592)            |
+| `article_images` | list\<struct\<file, caption\>\> | Photographs the article shows, in article order, as Commons file names with the article's own captions (at most 40; see [Article images](#article-images)) |
 | `pageviews_month`| int32          | Median monthly human pageviews over the joined months (nullable; see [Pageviews](#pageviews)) |
 | `extent_km`      | float32        | Longer side of the feature's OSM bbox in km (nullable; see [Feature size from OSM](#feature-size-from-osm)) |
 | `area_km2`       | float32        | Polygon area from OSM for closed ways and multipolygon relations (nullable) |
@@ -56,7 +58,8 @@ Pinned versions are also available on
 | `bbox`           | struct         | Covering bbox for spatial predicate pushdown             |
 
 Key-value metadata on the file records `pageviews_months` (the months joined,
-comma-separated), `pageviews_months_wanted` and `osm_extent_extract` (the extract file joined).
+comma-separated), `pageviews_months_wanted`, `osm_extent_extract` and
+`article_images_extract` (the extract files joined).
 
 The PMTiles carry `page_id`, `label`, `inlink_count`, and `instance_of_qid` —
 the QID lets downstream consumers apply their own category taxonomy via
@@ -194,6 +197,41 @@ make pageviews PV_MONTH=2026-09       # extract one month into the local cache
 make pageviews-check                  # coverage + known pages against the output
 ```
 
+## Article images
+
+`article_images` lists the photographs an article shows, in the order it shows
+them, each with the caption the article gives it in plain text. The lead image
+is among them where the article's own text names it, so its caption is there
+too. A `file` is a Commons file name with underscores:
+`https://commons.wikimedia.org/wiki/Special:FilePath/{file}` is the picture and
+`https://commons.wikimedia.org/wiki/File:{file}` the page with its author and
+license.
+
+**Source.** The `pages-articles-multistream` dump, the wikitext of every
+article (~27 GB of bzip2). `scripts/article_images.py` streams it once, decodes
+its independent 100-page streams on every core and keeps the JPEG, TIFF and
+WebP files named in `[[File:]]` links, galleries and infobox parameters.
+Pictures that arrive through a template (flags, portal icons) are not in the
+article's text and never appear; logos, seals and thumbnails drawn at icon size
+are passed over, and so are files English Wikipedia hosts itself, which are
+mostly non-free. A caption with a template the script cannot read is dropped
+rather than published with a hole in it.
+
+**Cache.** The [`article-images.yml`](.github/workflows/article-images.yml)
+workflow reads the month's dump (the run started on the 1st) once Wikimedia
+marks it finished, checking daily from the 6th to the 20th, and publishes
+`wiki-geoparquet/article_images/en/YYYY-MM.parquet` (columns `page_id`,
+`position`, `file`, `caption`; up to 40 images a page). The file's metadata
+names the dump it was read from. The build joins the
+newest extract within six months, and leaves the column empty when there is
+none. A page that joins the dataset gets its images with the next extract.
+
+```sh
+make article-images          # this month's extract
+make upload-article-images   # publish it to R2
+uv run python -m unittest discover -s tests
+```
+
 ## Feature size from OSM
 
 `extent_km`, `area_km2` and `osm_source` come from OpenStreetMap, joined from
@@ -271,7 +309,8 @@ Folding ranges into mountains is a consumer's taxonomy choice, not this file's.
 3. Streams 5 Wikipedia SQL dump files (~12 GB) for article metadata, images,
    descriptions, and inlink counts
 4. Writes Hilbert-sorted GeoParquet with bbox covering via DuckDB spatial
-5. Joins the pageviews and OSM extent caches (filled by their own workflows)
+5. Joins the pageviews, OSM extent and article image caches (filled by their own
+   workflows)
 6. Pipes DuckDB to [tippecanoe](https://github.com/felt/tippecanoe) for PMTiles
    with attribute-based feature dropping
 

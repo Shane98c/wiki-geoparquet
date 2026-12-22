@@ -1,0 +1,93 @@
+# The photographs each English Wikipedia article shows → one Parquet on R2.
+#
+# Kept apart from the monthly build because it reads the whole article dump
+# (~27 GB) and a build job is capped at six hours. The build joins the newest
+# extract it finds at article_images/en/YYYY-MM.parquet.
+#
+# Required repository secrets: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
+name: Article images
+
+on:
+  schedule:
+    # Daily from the 6th to the 20th until the month's extract is on R2. The
+    # dump usually finishes by the 3rd but has taken until the 8th; the build
+    # on the 9th uses the newest extract on R2.
+    - cron: "37 4 6-20 * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Read the dump again even when this month is already on R2
+        required: false
+        type: boolean
+        default: false
+
+env:
+  R2_BUCKET: wiki-geoparquet
+  R2_PUBLIC: https://pub-016504dd3a4d419a9c17a8939840935e.r2.dev
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Run only when the month is not on R2 and its dump is finished
+        id: state
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          month="$(date -u +%Y-%m)"
+          echo "month=$month" >> "$GITHUB_OUTPUT"
+          if [ "$FORCE" != "true" ] && curl -sfI "$R2_PUBLIC/article_images/en/$month.parquet" >/dev/null; then
+            echo "article_images/en/$month.parquet is already on R2"
+            echo "needs_run=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          status=0
+          python3 scripts/article_images.py --check-dump --month "$month" || status=$?
+          if [ "$status" = 0 ]; then
+            echo "needs_run=true" >> "$GITHUB_OUTPUT"
+          elif [ "$status" = 3 ] && [ "$(date -u +%-d)" -lt 20 ]; then
+            echo "::notice::The $month dump has not finished; tomorrow's run checks again"
+            echo "needs_run=false" >> "$GITHUB_OUTPUT"
+          elif [ "$status" = 3 ]; then
+            echo "::error::The $month dump has still not finished; the build keeps using an older extract"
+            exit 1
+          else
+            exit "$status"
+          fi
+
+      - name: Install uv
+        if: steps.state.outputs.needs_run == 'true'
+        uses: astral-sh/setup-uv@v10.3.3
+
+      - name: Set up Python
+        if: steps.state.outputs.needs_run == 'true'
+        run: uv python install 3.11
+
+      - name: Install dependencies
+        if: steps.state.outputs.needs_run == 'true'
+        run: uv sync --frozen
+
+      - name: Test the parser
+        if: steps.state.outputs.needs_run == 'true'
+        run: uv run python -m unittest discover -s tests
+
+      - name: Read the dump
+        if: steps.state.outputs.needs_run == 'true'
+        env:
+          MONTH: ${{ steps.state.outputs.month }}
+        run: uv run python scripts/article_images.py --extract --month "$MONTH"
+
+      - name: Publish to R2
+        if: steps.state.outputs.needs_run == 'true'
+        env:
+          MONTH: ${{ steps.state.outputs.month }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          npm install -g wrangler
+          wrangler r2 object put "$R2_BUCKET/article_images/en/$MONTH.parquet" \
+            --file "data/article_images/en/$MONTH.parquet" \
+            --content-type application/vnd.apache.parquet --remote

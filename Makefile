@@ -1,5 +1,6 @@
 .PHONY: download extract tiles search validate build release upload clean \
-	pageviews pageviews-check osm osm-report upload-pageviews upload-osm
+	pageviews pageviews-check osm osm-report upload-pageviews upload-osm \
+	article-images upload-article-images
 
 DUMP_BASE   := https://dumps.wikimedia.org/enwiki/latest
 DUMP_DIR    := data/dumps
@@ -15,6 +16,8 @@ PV_CACHE    := data/pageviews/en
 OSM_MONTH   ?= $(shell date +%Y-%m)
 OSM_SOURCE  ?= $(PARQUET)
 OSM_TOP     ?= 2000
+IMAGES_MONTH ?= $(shell date +%Y-%m)
+IMAGES_CACHE := data/article_images/en
 
 download:
 	mkdir -p $(DUMP_DIR)
@@ -82,6 +85,9 @@ osm:
 osm-report:
 	uv run python scripts/osm_extent.py --report --source $(OSM_SOURCE) --top $(OSM_TOP)
 
+article-images:
+	uv run python scripts/article_images.py --extract --month $(IMAGES_MONTH)
+
 build: extract tiles search validate
 	@echo "Build complete."
 
@@ -106,6 +112,10 @@ upload-pageviews:
 upload-osm:
 	wrangler r2 object put wiki-geoparquet/osm/extent-$(OSM_MONTH).parquet \
 		--file data/osm/extent-$(OSM_MONTH).parquet --content-type application/vnd.apache.parquet --remote
+
+upload-article-images:
+	wrangler r2 object put wiki-geoparquet/article_images/en/$(IMAGES_MONTH).parquet \
+		--file $(IMAGES_CACHE)/$(IMAGES_MONTH).parquet --content-type application/vnd.apache.parquet --remote
 
 upload:
 	wrangler r2 object put wiki-geoparquet/v2/wikipedia_geotagged.parquet \
