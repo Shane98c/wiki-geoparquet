@@ -33,6 +33,7 @@ import shutil
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import deque
 from datetime import date
@@ -76,6 +77,8 @@ _WIDTH_RE = re.compile(r"^\s*(\d+)\s*(?:x\s*\d+\s*)?px\s*$", re.I)
 _EMBLEM_PARAM_RE = re.compile(
     r"logo|seal|flag|shield|coat|blazon|emblem|crest|signature|icon|symbol", re.I)
 _LINK_OPEN_RE = re.compile(r"\[\[\s*$")
+_WIDE_IMAGE_RE = re.compile(r"\{\{\s*wide[ _]image\s*\|\s*(?:(?:File|Image)\s*:\s*)?$", re.I)
+_NAMED_ARG_RE = re.compile(r"^\s*[A-Za-z0-9_ -]+\s*=")
 _GALLERY_RE = re.compile(r"<gallery[^>]*>(.*?)</gallery>", re.S | re.I)
 _LAYOUT_OPTION_RE = re.compile(
     r"^(?:thumb|thumbnail|frame|framed|frameless|border|left|right|center|centre|none|"
@@ -201,9 +204,10 @@ def _infobox_caption(text, start, param):
     number = re.search(r"\d+$", base)
     number = number.group(0) if number else ""
     stem = re.sub(r"_?(?:name|file|image|photo)?\d*$", "", base) or base
+    kind = re.sub(r"^(?:image|photo)_", "", base)
     names = {f"caption{number}", f"image_caption{number}", f"image{number}_caption",
              f"photo_caption{number}", f"{base}_caption", f"{stem}_caption{number}",
-             f"caption_{base}", f"imagecaption{number}"}
+             f"caption_{base}", f"caption_{kind}", f"imagecaption{number}"}
     if base.startswith("map"):
         names = {f"{base}_caption", f"{stem}_caption{number}"}
     window = text[start:start + 2500]
@@ -215,7 +219,7 @@ def _infobox_caption(text, start, param):
 
 def _file_name(raw):
     """A file name the way the dumps and Commons key it."""
-    name = re.sub(r"[ _‎‏]+", " ", html.unescape(raw)).strip()
+    name = re.sub(r"[ _‎‏]+", " ", urllib.parse.unquote(html.unescape(raw))).strip()
     return (name[:1].upper() + name[1:]).replace(" ", "_") if name else ""
 
 
@@ -229,7 +233,7 @@ def article_images(wikitext):
         if text[max(0, match.start() - 1):match.start()] == "/":
             continue
         name = _file_name(match.group(1))
-        if not name or len(name.encode()) > 255:
+        if not name or "/" in name or len(name.encode()) > 255:
             continue
         before = text[max(0, match.start() - 80):match.start()]
         caption = ""
@@ -239,6 +243,10 @@ def article_images(wikitext):
                 continue
             words = [p for p in options if p and not _LAYOUT_OPTION_RE.match(p)]
             caption = words[-1] if words else ""
+        elif _WIDE_IMAGE_RE.search(before):
+            # {{wide image|file|width|caption}}, with named arguments anywhere
+            positional = [p for p in _until_close(text, match.end())[1:] if not _NAMED_ARG_RE.match(p)]
+            caption = positional[1] if len(positional) > 1 else ""
         elif any(a <= match.start() < b for a, b in galleries):
             line = text[match.end():].split("\n", 1)[0].split("</gallery", 1)[0].lstrip()
             if line.startswith("|"):

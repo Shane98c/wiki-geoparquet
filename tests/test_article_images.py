@@ -48,6 +48,21 @@ class Images(unittest.TestCase):
         text = "{{multiple image\n| image1 = A.jpg\n| caption1 = One\n| image2 = B.jpg\n| caption2 = Two\n}}"
         self.assertEqual(ai.article_images(text), [("A.jpg", "One"), ("B.jpg", "Two")])
 
+    def test_captions_named_for_the_kind_of_image(self):
+        text = "{{Infobox lake\n| image_bathymetry = Lake from space.jpg\n| caption_bathymetry = From space\n}}"
+        self.assertEqual(ai.article_images(text), [("Lake_from_space.jpg", "From space")])
+
+    def test_wide_image_caption(self):
+        text = "{{Wide image|Pan 1915.jpg|1000px|alt=A view|The [[Mississippi River|Mississippi]] riverfront}}"
+        self.assertEqual(ai.article_images(text), [("Pan_1915.jpg", "The Mississippi riverfront")])
+        text = "{{wide image|Pan.jpg|1000px|align-cap=center}}"
+        self.assertEqual(ai.article_images(text), [("Pan.jpg", None)])
+
+    def test_percent_encoded_names_are_decoded(self):
+        text = "[[File:Revoluci%C3%B3_de_1881_d%27Andorra.jpg|thumb|A revolt]]"
+        self.assertEqual(ai.article_images(text), [("Revolució_de_1881_d'Andorra.jpg", "A revolt")])
+        self.assertEqual(ai.article_images("{{cite web|url=x?id=%2Fdata%2FPTIFF%2F00000052.tif}}"), [])
+
     def test_map_without_caption_does_not_borrow_the_photos(self):
         text = "{{Infobox\n| map = M.jpg\n| image = P.jpg\n| caption = A photo\n}}"
         self.assertEqual(ai.article_images(text), [("M.jpg", None), ("P.jpg", "A photo")])
