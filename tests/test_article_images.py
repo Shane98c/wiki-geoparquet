@@ -1,7 +1,11 @@
 import bz2
+import io
+import json
 import os
 import sys
 import unittest
+import urllib.error
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
@@ -81,6 +85,30 @@ class Streams(unittest.TestCase):
         for size in (1, 7, 64, len(blob)):
             chunks = [blob[i:i + size] for i in range(0, len(blob), size)]
             self.assertEqual(list(ai.split_streams(chunks)), parts)
+
+
+class Dump(unittest.TestCase):
+    def _status(self, **jobs):
+        body = json.dumps({"jobs": {k: {"status": v} for k, v in jobs.items()}}).encode()
+        return mock.patch.object(ai.urllib.request, "urlopen", return_value=io.BytesIO(body))
+
+    def test_a_month_reads_the_dump_started_on_its_first(self):
+        self.assertEqual(
+            ai.dump_url("2026-12", "image.sql.gz"),
+            "https://dumps.wikimedia.org/enwiki/20261201/enwiki-20261201-image.sql.gz")
+
+    def test_finished_when_every_job_read_is_done(self):
+        with self._status(articlesmultistreamdumprecombine="done", imagetable="done"):
+            self.assertTrue(ai.dump_finished("2026-12"))
+
+    def test_not_finished_while_a_job_runs(self):
+        with self._status(articlesmultistreamdumprecombine="in-progress", imagetable="done"):
+            self.assertFalse(ai.dump_finished("2026-12"))
+
+    def test_not_finished_before_the_run_exists(self):
+        missing = urllib.error.HTTPError("u", 404, "Not Found", {}, None)
+        with mock.patch.object(ai.urllib.request, "urlopen", side_effect=missing):
+            self.assertFalse(ai.dump_finished("2027-01"))
 
 
 if __name__ == "__main__":

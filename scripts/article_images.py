@@ -16,6 +16,8 @@ non-free, and Commons does not hold them.
 
     article_images.py --extract                     this month's extract
     article_images.py --extract --max-streams 200   a sample, never published
+    article_images.py --check-dump                  exit 0 when this month's dump is
+                                                    finished, 3 while it is not
     article_images.py --report PATH                 coverage of an extract
 """
 
@@ -23,6 +25,7 @@ import argparse
 import bz2
 import gzip
 import html
+import json
 import multiprocessing as mp
 import os
 import re
@@ -36,9 +39,10 @@ from datetime import date
 
 sys.stdout.reconfigure(line_buffering=True)
 
-DUMP_BASE = "https://dumps.wikimedia.org/enwiki/latest"
-ARTICLES_URL = f"{DUMP_BASE}/enwiki-latest-pages-articles-multistream.xml.bz2"
-LOCAL_FILES_URL = f"{DUMP_BASE}/enwiki-latest-image.sql.gz"
+DUMPS = "https://dumps.wikimedia.org/enwiki"
+# The dump jobs an extract reads; a month's dump can take a week to finish them.
+DUMP_JOBS = ("articlesmultistreamdumprecombine", "imagetable")
+NOT_FINISHED = 3
 CACHE_DIR = "data/article_images/en"
 R2_PUBLIC = "https://pub-016504dd3a4d419a9c17a8939840935e.r2.dev"
 CACHE_URL_BASE = f"{R2_PUBLIC}/article_images/en"
@@ -357,11 +361,34 @@ def split_streams(chunks):
         yield bytes(buffer)
 
 
-def _local_files():
+def dump_date(month):
+    """The run of the dump started on the 1st: 2026-12 → 20261201."""
+    return month.replace("-", "") + "01"
+
+
+def dump_url(month, name):
+    day = dump_date(month)
+    return f"{DUMPS}/{day}/enwiki-{day}-{name}"
+
+
+def dump_finished(month):
+    """Whether the month's dump has finished every job an extract reads."""
+    url = f"{DUMPS}/{dump_date(month)}/dumpstatus.json"
+    try:
+        with urllib.request.urlopen(_request(url), timeout=60) as response:
+            jobs = json.load(response)["jobs"]
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return False
+        raise
+    return all(jobs.get(job, {}).get("status") == "done" for job in DUMP_JOBS)
+
+
+def _local_files(month):
     """Names of the files English Wikipedia hosts itself."""
     row = re.compile(rb"^\('((?:[^'\\]|\\.)*)',", re.M)
     names = set()
-    with urllib.request.urlopen(_request(LOCAL_FILES_URL), timeout=120) as response:
+    with urllib.request.urlopen(_request(dump_url(month, "image.sql.gz")), timeout=120) as response:
         for line in gzip.GzipFile(fileobj=response):
             match = row.match(line)
             if match:
@@ -377,11 +404,14 @@ def extract(month, cache_dir=CACHE_DIR, max_streams=None, geo_pages=GEO_PAGES_UR
     import pyarrow as pa
     import pyarrow.parquet as pq
 
+    if not dump_finished(month):
+        raise RuntimeError(f"the {dump_date(month)} dump has not finished")
+    articles_url = dump_url(month, "pages-articles-multistream.xml.bz2")
     start = time.time()
     wanted = frozenset(
         r[0] for r in duckdb.sql(f"SELECT page_id FROM read_parquet('{geo_pages}')").fetchall())
     print(f"  {len(wanted):,} geotagged articles to read")
-    local = _local_files()
+    local = _local_files(month)
     print(f"  {len(local):,} files hosted on English Wikipedia itself")
 
     page_ids, positions, names, captions = [], [], [], []
@@ -403,7 +433,7 @@ def extract(month, cache_dir=CACHE_DIR, max_streams=None, geo_pages=GEO_PAGES_UR
     workers = os.cpu_count() or 2
     with mp.Pool(workers, _start_worker, (wanted,)) as pool:
         pending = deque()
-        for raw in split_streams(_chunks(ARTICLES_URL)):
+        for raw in split_streams(_chunks(articles_url)):
             received += len(raw)
             pending.append(pool.apply_async(_read_stream, (raw,)))
             streams += 1
@@ -429,7 +459,7 @@ def extract(month, cache_dir=CACHE_DIR, max_streams=None, geo_pages=GEO_PAGES_UR
         "file": pa.array(names, pa.string()),
         "caption": pa.array(captions, pa.string()),
     }).replace_schema_metadata({
-        "source": ARTICLES_URL, "complete": "false" if max_streams else "true",
+        "source": articles_url, "dump": dump_date(month), "complete": "false" if max_streams else "true",
         "extracted_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     })
     os.makedirs(cache_dir, exist_ok=True)
@@ -498,13 +528,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--extract", action="store_true")
+    parser.add_argument("--check-dump", action="store_true")
     parser.add_argument("--month", default=date.today().strftime("%Y-%m"))
     parser.add_argument("--cache-dir", default=CACHE_DIR)
     parser.add_argument("--geo-pages", default=GEO_PAGES_URL)
     parser.add_argument("--max-streams", type=int)
     parser.add_argument("--report", metavar="PARQUET")
     args = parser.parse_args()
-    if args.extract:
+    if args.check_dump:
+        finished = dump_finished(args.month)
+        print(f"{dump_date(args.month)} dump {'finished' if finished else 'not finished'}")
+        sys.exit(0 if finished else NOT_FINISHED)
+    elif args.extract:
         report(extract(args.month, args.cache_dir, args.max_streams, args.geo_pages))
     elif args.report:
         report(args.report)

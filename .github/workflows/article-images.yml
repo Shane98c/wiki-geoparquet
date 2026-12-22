@@ -9,7 +9,10 @@ name: Article images
 
 on:
   schedule:
-    - cron: "37 4 6 * *" # 6th of each month: the article dump lands around the 3rd, the build runs on the 9th
+    # Daily from the 6th to the 20th until the month's extract is on R2. The
+    # dump usually finishes by the 3rd but has taken until the 8th; the build
+    # on the 9th uses the newest extract on R2.
+    - cron: "37 4 6-20 * *"
   workflow_dispatch:
     inputs:
       force:
@@ -29,7 +32,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Skip when the month is already on R2
+      - name: Run only when the month is not on R2 and its dump is finished
         id: state
         env:
           FORCE: ${{ inputs.force }}
@@ -39,8 +42,20 @@ jobs:
           if [ "$FORCE" != "true" ] && curl -sfI "$R2_PUBLIC/article_images/en/$month.parquet" >/dev/null; then
             echo "article_images/en/$month.parquet is already on R2"
             echo "needs_run=false" >> "$GITHUB_OUTPUT"
-          else
+            exit 0
+          fi
+          status=0
+          python3 scripts/article_images.py --check-dump --month "$month" || status=$?
+          if [ "$status" = 0 ]; then
             echo "needs_run=true" >> "$GITHUB_OUTPUT"
+          elif [ "$status" = 3 ] && [ "$(date -u +%-d)" -lt 20 ]; then
+            echo "::notice::The $month dump has not finished; tomorrow's run checks again"
+            echo "needs_run=false" >> "$GITHUB_OUTPUT"
+          elif [ "$status" = 3 ]; then
+            echo "::error::The $month dump has still not finished; the build keeps using an older extract"
+            exit 1
+          else
+            exit "$status"
           fi
 
       - name: Install uv

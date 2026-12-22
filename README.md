@@ -218,9 +218,11 @@ mostly non-free. A caption with a template the script cannot read is dropped
 rather than published with a hole in it.
 
 **Cache.** The [`article-images.yml`](.github/workflows/article-images.yml)
-workflow reads the dump on the 6th of each month and publishes
+workflow reads the month's dump (the run started on the 1st) once Wikimedia
+marks it finished, checking daily from the 6th to the 20th, and publishes
 `wiki-geoparquet/article_images/en/YYYY-MM.parquet` (columns `page_id`,
-`position`, `file`, `caption`; up to 40 images a page). The build joins the
+`position`, `file`, `caption`; up to 40 images a page). The file's metadata
+names the dump it was read from. The build joins the
 newest extract within six months, and leaves the column empty when there is
 none. A page that joins the dataset gets its images with the next extract.
 
