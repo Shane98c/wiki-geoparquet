@@ -1,11 +1,16 @@
 import bz2
+import contextlib
 import io
 import json
 import os
 import sys
+import tempfile
 import unittest
 import urllib.error
 from unittest import mock
+
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
@@ -141,6 +146,53 @@ class Dump(unittest.TestCase):
         missing = urllib.error.HTTPError("u", 404, "Not Found", {}, None)
         with mock.patch.object(ai.urllib.request, "urlopen", side_effect=missing):
             self.assertFalse(ai.dump_finished("2027-01"))
+
+
+class Compare(unittest.TestCase):
+    MONTHS = ["2027-01", "2026-12", "2026-11"]
+
+    def _compare(self, now, **published):
+        """What a comparison prints, given each month's (page_id, caption) rows."""
+        with tempfile.TemporaryDirectory() as local, tempfile.TemporaryDirectory() as remote:
+            self._write(f"{local}/2027-01.parquet", now)
+            for month, rows in published.items():
+                self._write(f"{remote}/{month[1:].replace('_', '-')}.parquet", rows)
+            with mock.patch.object(ai, "_recent_months", return_value=self.MONTHS), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                ai.compare("2027-01", local, remote)
+        return out.getvalue()
+
+    def _write(self, path, rows):
+        columns = {"page_id": [r[0] for r in rows], "file": ["A.jpg"] * len(rows)}
+        if any(len(r) > 1 for r in rows):
+            columns["caption"] = pa.array([r[1] for r in rows], pa.string())
+        pq.write_table(pa.table(columns), path)
+
+    def test_a_large_drop_warns_for_each_measure(self):
+        before = [(i, "Words") for i in range(100)]
+        out = self._compare([(i, None if i < 10 else "Words") for i in range(90)], m2026_12=before)
+        self.assertEqual(out.count("::warning"), 3)
+        self.assertIn("::photos: 90 in 2027-01, 100 in 2026-12", out)
+
+    def test_a_small_drop_does_not_warn(self):
+        before = [(i, "Words") for i in range(100)]
+        out = self._compare(before[:96], m2026_12=before)
+        self.assertNotIn("::warning", out)
+        self.assertIn("photos: 96 in 2027-01, 100 in 2026-12", out)
+
+    def test_a_skipped_month_compares_with_the_one_before_it(self):
+        rows = [(i, "Words") for i in range(100)]
+        self.assertIn("100 in 2026-11", self._compare(rows[:50], m2026_11=rows))
+
+    def test_nothing_published_before(self):
+        self.assertIn("no earlier extract", self._compare([(1, "Words")]))
+
+    def test_an_earlier_month_without_captions_or_rows(self):
+        now = [(i, "Words") for i in range(50)]
+        out = self._compare(now, m2026_12=[(i,) for i in range(100)])
+        self.assertEqual(out.count("::warning"), 2)
+        self.assertNotIn("caption", out)
+        self.assertNotIn("::warning", self._compare(now, m2026_12=[]))
 
 
 if __name__ == "__main__":

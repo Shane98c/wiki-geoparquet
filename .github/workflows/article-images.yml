@@ -91,3 +91,11 @@ jobs:
           wrangler r2 object put "$R2_BUCKET/article_images/en/$MONTH.parquet" \
             --file "data/article_images/en/$MONTH.parquet" \
             --content-type application/vnd.apache.parquet --remote
+
+      - name: Warn when far fewer photos than the month before
+        if: steps.state.outputs.needs_run == 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          MONTH: ${{ steps.state.outputs.month }}
+        run: uv run python scripts/article_images.py --compare --month "$MONTH"

@@ -19,6 +19,8 @@ non-free, and Commons does not hold them.
     article_images.py --check-dump                  exit 0 when this month's dump is
                                                     finished, 3 while it is not
     article_images.py --report PATH                 coverage of an extract
+    article_images.py --compare                     warn when this month's extract holds
+                                                    far less than the one before it
 """
 
 import argparse
@@ -57,6 +59,9 @@ MAX_AGE_MONTHS = 6
 # An extract from a full read holds well over a million rows; fewer means the
 # dump's layout changed under the parser.
 MIN_ROWS = 1_000_000
+# Lead photos in the monthly releases grow by under 1% a month, so a drop this
+# large points at the dump or the parser.
+MAX_DROP = 0.05
 
 _STREAM_MAGIC = b"BZh91AY&SY"
 _CHUNK = 1 << 20
@@ -539,6 +544,42 @@ def report(path):
         ORDER BY hash(page_id, position) LIMIT 25""").show(max_width=200, max_rows=30)
 
 
+_COVERAGE = {
+    "photos": ("file", "count(*)"),
+    "places with a photo": ("page_id", "count(DISTINCT page_id)"),
+    "% of photos with a caption": ("caption", "round(100 * count(caption) / count(*), 1)"),
+}
+
+
+def _coverage(path):
+    """Each measure whose column the extract has."""
+    import duckdb
+    # A failed read aborts its connection, so each file gets its own.
+    with duckdb.connect() as db:
+        extract_file = db.read_parquet(path)
+        measures = {name: sql for name, (column, sql) in _COVERAGE.items()
+                    if column in extract_file.columns}
+        return dict(zip(measures, extract_file.aggregate(", ".join(measures.values())).fetchone()))
+
+
+def compare(month, cache_dir=CACHE_DIR, url_base=CACHE_URL_BASE):
+    """Warn on GitHub about each measure well below the last published month's."""
+    import duckdb
+    now = _coverage(os.path.join(cache_dir, f"{month}.parquet"))
+    for earlier in (m for m in _recent_months(MAX_AGE_MONTHS + 1) if m < month):
+        try:
+            before = _coverage(f"{url_base}/{earlier}.parquet")
+        except duckdb.Error as error:
+            print(f"  {earlier} not compared: {str(error).splitlines()[0]}")
+            continue
+        for name in (n for n in now if n in before):
+            line = f"{name}: {now[name]:,} in {month}, {before[name]:,} in {earlier}"
+            dropped = now[name] < before[name] * (1 - MAX_DROP)
+            print(f"::warning title=Article images dropped::{line}" if dropped else f"  {line}")
+        return
+    print("  no earlier extract to compare with")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -549,6 +590,7 @@ def main():
     parser.add_argument("--geo-pages", default=GEO_PAGES_URL)
     parser.add_argument("--max-streams", type=int)
     parser.add_argument("--report", metavar="PARQUET")
+    parser.add_argument("--compare", action="store_true")
     args = parser.parse_args()
     if args.check_dump:
         finished = dump_finished(args.month)
@@ -558,8 +600,10 @@ def main():
         report(extract(args.month, args.cache_dir, args.max_streams, args.geo_pages))
     elif args.report:
         report(args.report)
+    elif args.compare:
+        compare(args.month, args.cache_dir)
     else:
-        parser.error("nothing to do: pass --extract or --report")
+        parser.error("nothing to do: pass --extract, --report or --compare")
 
 
 if __name__ == "__main__":

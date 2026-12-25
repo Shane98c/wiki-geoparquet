@@ -224,7 +224,9 @@ marks it finished, checking daily from the 6th to the 20th, and publishes
 `position`, `file`, `caption`; up to 40 images a page). The file's metadata
 names the dump it was read from. The build joins the
 newest extract within six months, and leaves the column empty when there is
-none. A page that joins the dataset gets its images with the next extract.
+none. A page that joins the dataset gets its images with the next extract. The
+run shows a warning, and still publishes, when the photos, the places with one
+or the share with a caption fall more than 5% below the last published month.
 
 ```sh
 make article-images          # this month's extract
